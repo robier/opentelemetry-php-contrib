@@ -9,11 +9,15 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Str;
 use OpenTelemetry\API\Instrumentation\CachedInstrumentation;
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\Contrib\Instrumentation\Laravel\Normalizers\SqlNormalizer;
 use OpenTelemetry\SemConv\Attributes\DbAttributes;
 use OpenTelemetry\SemConv\Attributes\ServerAttributes;
 
 class QueryWatcher extends Watcher
 {
+    private const ENV_NORMALIZE_PAGINATION = 'OTEL_PHP_INSTRUMENTATION_LARAVEL_SQL_NORMALIZE_PAGINATION';
+    private const ENV_NORMALIZE_PLACEHOLDERS = 'OTEL_PHP_INSTRUMENTATION_LARAVEL_SQL_NORMALIZE_PLACEHOLDERS';
+
     public function __construct(
         private CachedInstrumentation $instrumentation,
     ) {
@@ -49,7 +53,7 @@ class QueryWatcher extends Watcher
             DbAttributes::DB_SYSTEM_NAME => $this->getDbSystemName($query->connection->getDriverName()),
             DbAttributes::DB_NAMESPACE => $query->connection->getDatabaseName(),
             DbAttributes::DB_OPERATION_NAME => $operationName,
-            DbAttributes::DB_QUERY_TEXT => $query->sql,
+            DbAttributes::DB_QUERY_TEXT => $this->normalizeQuery($query->sql),
 
             ServerAttributes::SERVER_ADDRESS => $query->connection->getConfig('host'),
             ServerAttributes::SERVER_PORT => $query->connection->getConfig('port'),
@@ -58,6 +62,21 @@ class QueryWatcher extends Watcher
         /** @psalm-suppress PossiblyInvalidArgument */
         $span->setAttributes($attributes);
         $span->end($nowInNs);
+    }
+
+    private function normalizeQuery(string $sql): string
+    {
+        $normalizer = new SqlNormalizer($sql);
+
+        if (filter_var(getenv(self::ENV_NORMALIZE_PLACEHOLDERS), FILTER_VALIDATE_BOOLEAN)) {
+            $normalizer->normalizeQuestionMarkPlaceholders();
+        }
+
+        if (filter_var(getenv(self::ENV_NORMALIZE_PAGINATION), FILTER_VALIDATE_BOOLEAN)) {
+            $normalizer->normalizePagination();
+        }
+
+        return (string) $normalizer;
     }
 
     private function calculateQueryStartTime(int $nowInNs, float $queryTimeMs): int
